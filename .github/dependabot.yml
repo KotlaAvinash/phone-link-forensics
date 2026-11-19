@@ -1,0 +1,7 @@
+version: 2
+updates:
+  # keeps the SHA-pinned actions in .github/workflows current: a pull request per new release, reviewed by hand
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

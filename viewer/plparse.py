@@ -53,7 +53,7 @@ Design notes that matter forensically:
 Stdlib only. Read-only with respect to the evidence.
 """
 
-import argparse, csv, hashlib, html, json, os, pathlib, re, shutil, sqlite3, struct, sys, tempfile
+import argparse, csv, hashlib, html, json, os, pathlib, re, shutil, sqlite3, struct, sys, tempfile, uuid
 try:
     import plcarve
 except ImportError:
@@ -61,7 +61,7 @@ except ImportError:
 from datetime import datetime, timedelta, timezone
 
 TOOL = "plparse"
-VERSION = "1.0"
+VERSION = "2.2.2"     # the release; stamped in every report, acquisition.json and manifest
 
 DB_NAMES = ["phone.db", "calling.db", "contacts.db", "photos.db", "phoneapps.db",
             "notifications.db", "continuity.db", "deviceData.db", "settings.db"]
@@ -978,7 +978,7 @@ def esc(x):
     return html.escape("" if x is None else str(x))
 
 
-def html_report(out, case, dev, meta, acq, health, d, tl, counts, digits, warnings):
+def html_report(out, case, dev, meta, acq, health, d, tl, counts, digits, warnings, source="", run_id=""):
     """meta is (this_device_metadata, package_other_entries) from device_metadata()."""
     dev_meta, other_meta = meta
 
@@ -1048,7 +1048,9 @@ footer{padding:18px 32px;color:var(--mut);font-size:12px}
 @media(max-width:700px){main,header,footer{padding:16px}table{font-size:11px}}
 </style></head><body>
 <header><h1>%(case)s</h1>
-<p>Phone Link correlating parse &middot; device <span class=mono>%(dev)s</span> &middot; generated %(now)s UTC by %(tool)s %(ver)s</p></header><main>
+<p>Phone Link correlating parse &middot; device <span class=mono>%(dev)s</span> &middot; generated %(now)s UTC by %(tool)s %(ver)s</p>
+<p>source folder <span class=mono>%(source)s</span> &middot; run <span class=mono>%(run_id)s</span>
+(every output file of this run is listed in OUTPUT-MANIFEST.csv)</p></header><main>
 
 <div class=stats>%(cnt)s</div>
 
@@ -1087,7 +1089,7 @@ the analysing SQLite connection, not a property stored in the evidence file.</p>
 </main>
 <footer>%(tool)s %(ver)s — correlation is performed by this tool, not by the data.
 Validate every join against the databases before relying on it in a report.</footer></body></html>""" % {
-        "case": esc(case), "dev": esc(dev), "now": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+        "case": esc(case), "dev": esc(dev), "source": esc(source), "run_id": esc(run_id), "now": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
         "tool": TOOL, "ver": VERSION, "cnt": cnt, "acq": acq_rows, "hl": hl, "warn": warn_html,
         "digits": digits, "meta_note": esc(dev_meta.get("note", "")),
         "meta": esc(json.dumps(dev_meta.get("entries", []), indent=1, default=str)[:2500]),
@@ -1157,13 +1159,69 @@ def write_package(a, pkg_acq, pkg_warnings, devs, ft_work, ft_carved, ft_attribu
     print("    -> %s" % pdir)
 
 
+# ---------------------------------------------------------------- output folder
+MANIFEST = "OUTPUT-MANIFEST.csv"
+
+
+def match_digits(text):
+    """--digits: how many trailing digits of a number are compared. Below 4 nearly every number matches some
+    other; above 15 is longer than any international number (E.164), so nothing would match."""
+    try:
+        n = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be a whole number from 4 to 15, not %r" % text)
+    if not 4 <= n <= 15:
+        raise argparse.ArgumentTypeError("must be from 4 to 15 (got %d)" % n)
+    return n
+
+
+def output_folder_names(labels):
+    """One output folder name per device label. Characters outside A-Z a-z 0-9 . _ - become '_'; when two labels
+    clean up to the same name (case ignored, as Windows does), each gets '_' + the start of the SHA-256 of its
+    original label, so the names are distinct and the same on every run."""
+    slug = {l: re.sub(r"[^A-Za-z0-9._-]", "_", l) for l in labels}
+    taken = {}
+    for l in labels:
+        taken.setdefault(slug[l].lower(), []).append(l)
+    reserved = {PACKAGE_DIR.lower(), MANIFEST.lower()}
+    names = {}
+    for l in labels:
+        if len(taken[slug[l].lower()]) > 1 or slug[l].lower() in reserved:
+            names[l] = "%s_%s" % (slug[l], hashlib.sha256(l.encode("utf-8")).hexdigest()[:8])
+        else:
+            names[l] = slug[l]
+    return names
+
+
+def write_manifest(out, run_id):
+    """List every file this run wrote under --out, with its size and SHA-256, so the output can be checked later
+    and nothing else can be mistaken for it (the folder was empty when the run began)."""
+    rows = []
+    for root, dirs, files in os.walk(out):
+        dirs.sort()
+        for f in sorted(files):
+            path = os.path.join(root, f)
+            rel = os.path.relpath(path, out).replace(os.sep, "/")
+            if rel == MANIFEST:
+                continue
+            h = hashlib.sha256()
+            with open(path, "rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(chunk)
+            rows.append({"run_id": run_id, "file": rel, "bytes": os.path.getsize(path), "sha256": h.hexdigest()})
+    write_csv(os.path.join(out, MANIFEST), rows, ["run_id", "file", "bytes", "sha256"])
+    return rows
+
+
 # ---------------------------------------------------------------- main
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Phone Link correlating parser")
     ap.add_argument("--input", required=True, help="package root, Indexed dir, device dir, or a folder of .db files")
-    ap.add_argument("--out", required=True, help="output directory")
+    ap.add_argument("--out", required=True, help="output directory, new or empty (an earlier run's files are "
+                    "never mixed with this run's)")
     ap.add_argument("--case", default="Phone Link", help="case or exhibit label")
-    ap.add_argument("--digits", type=int, default=10, help="trailing digits used to match numbers (default 10)")
+    ap.add_argument("--digits", type=match_digits, default=10,
+                    help="trailing digits used to match numbers, 4 to 15 (default 10)")
     ap.add_argument("--keep-work", action="store_true", help="keep the staged copies")
     ap.add_argument("--carve", action="store_true",
                     help="also carve deleted records from free pages, freeblocks, page slack and WAL frames")
@@ -1198,8 +1256,13 @@ def run(a, pkg_work):
     if os.path.exists(a.out) and not os.path.isdir(a.out):
         print("--out %s exists and is not a folder. Give a folder name (it is created if missing)." % a.out)
         return 2
+    if os.path.isdir(a.out) and os.listdir(a.out):
+        print("--out %s is not empty. Give a new or empty folder, so files from an earlier run cannot be "
+              "mistaken for this run's output." % a.out)
+        return 2
     os.makedirs(a.out, exist_ok=True)
-    print("%s %s" % (TOOL, VERSION))
+    a.run_id = "%s-%s" % (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"), uuid.uuid4().hex[:8])
+    print("%s %s   run %s" % (TOOL, VERSION, a.run_id))
     print("Found %d device folder(s). FullTrust db: %s. Metadata: %s\n"
           % (len(devs), "yes" if ft_src else "no", "yes" if meta_src else "no"))
 
@@ -1231,8 +1294,9 @@ def run(a, pkg_work):
     ft_attributed = set()                    # id() of carved FullTrust rows credited to a device
 
     summary = []
+    folder_of = output_folder_names([label for label, _ in devs])
     for label, src in devs:
-        outdir = os.path.join(a.out, re.sub(r"[^A-Za-z0-9._-]", "_", label))
+        outdir = os.path.join(a.out, folder_of[label])
         os.makedirs(outdir, exist_ok=True)
         work = tempfile.mkdtemp(prefix="plparse_")
         acq, warnings = [], []
@@ -1381,7 +1445,7 @@ def run(a, pkg_work):
             with open(os.path.join(outdir, "acquisition.json"), "w", encoding="utf-8") as fh:
                 json.dump({"tool": TOOL, "version": VERSION,
                            "generated_utc": datetime.now(timezone.utc).isoformat(),
-                           "source": src, "device_label": label,
+                           "run_id": a.run_id, "source": src, "device_label": label,
                            "match_digits": a.digits, "files": acq,
                            # package-wide inputs this device's results also depend on
                            "package_files": pkg_acq, "health": health,
@@ -1390,7 +1454,7 @@ def run(a, pkg_work):
                            "package_metadata_other_entries": other_meta}, fh, indent=2, default=str)
 
             html_report(os.path.join(outdir, "report.html"), a.case, label, (dev_meta, other_meta),
-                        acq + pkg_acq, health, d, tl, counts, a.digits, warnings)
+                        acq + pkg_acq, health, d, tl, counts, a.digits, warnings, source=src, run_id=a.run_id)
 
             print("[%s]" % label)
             for k, v in counts.items():
@@ -1409,10 +1473,12 @@ def run(a, pkg_work):
         write_package(a, pkg_acq, pkg_warnings, devs, ft_work, ft_carved, ft_attributed,
                       ft_carve_stats, ft_gone, meta_entries)
 
+    write_manifest(a.out, a.run_id)
     if not summary:
         print("\nNothing parsed.")
         return 1
-    print("\nDone. Open report.html in each device folder.")
+    print("\nDone. Open report.html in each device folder. Every file written is listed, with its SHA-256, in %s."
+          % MANIFEST)
     return 0
 
 

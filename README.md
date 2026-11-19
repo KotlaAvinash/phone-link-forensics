@@ -191,6 +191,9 @@ For each device folder it writes `report.html`, one CSV per subject (`calls.csv`
 - **CSV cells cannot run as formulas.** Names, numbers and message text come from the phone, so a cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'` (unless it is exactly a number such as `-5` or `+15550100`), the same rule as the viewer's export.
 - **Absent is not failed.** Databases that are simply not in the folder are named once ("not in this folder"); *N read(s) FAILED* is kept for reads that really failed.
 - The HTML report escapes everything it shows and loads nothing from the network.
+- **One run, one folder.** `--out` must be new or empty; a folder with files in it is refused, so output from an earlier run can never sit beside this run's looking current. `OUTPUT-MANIFEST.csv` lists every file the run wrote with its size and SHA-256 and the run ID, which `acquisition.json` and the report header also carry (the report also names the source folder).
+- **Device folders never collide.** A device name is cleaned to `A-Z a-z 0-9 . _ -` for its folder; when two names clean up the same (`Phone A`, `Phone_A`), each folder gets a short hash of its original name.
+- `--digits` (how many trailing digits match two numbers, default 10) must be 4 to 15; anything else is refused instead of silently changing the matches.
 
 ### Linked phones (this PC)
 

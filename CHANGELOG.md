@@ -4,6 +4,24 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [2.2.2] - 2026-11-19
+
+From an external review of the 2.2.1 archive; each finding was checked against the code first, and fixed with a test that failed first.
+
+### Fixed
+
+- **`plparse.py` no longer writes into a folder that already has files in it.** Output from an earlier run could sit beside this run's and look current. `--out` must now be new or empty.
+- **Two devices can no longer share an output folder.** Names that clean up the same (`Phone A`, `Phone_A`) overwrote each other's files; each now gets a short hash of its original name.
+- **`--digits` is checked** (4 to 15). `0` or a negative number silently changed which numbers matched.
+- `plparse.py` reports its release number (it said 1.0 in every report).
+
+### Added
+
+- `OUTPUT-MANIFEST.csv`: every file the run wrote, with size, SHA-256 and the run ID. The run ID is also in `acquisition.json` and the report header, which now names the source folder.
+- CI actions are pinned to commit SHAs, and Dependabot proposes updates.
+
+Measured, not changed: the viewer shows 50,000 rows in 0.5 s, sorts them in 0.6 s and filters in 0.2 s; on a real device the slowest table opens in under 0.1 s. Paging or threading the table is not needed at Phone Link's sizes.
+
 ## [2.2.1] - 2026-11-18
 
 ### Fixed
@@ -125,7 +143,8 @@ First release.
 - **Phone connections (this PC):** USB, MTP, Bluetooth and Bluetooth LE devices, AutoPlay, first driver install and connection events from the live registry and logs, read-only.
 - README with synthetic screenshots and a table of where Windows stores phone connection traces; a plain-English Contents list.
 
-[Unreleased]: https://github.com/KotlaAvinash/phone-link-forensics/compare/v2.2.1...HEAD
+[Unreleased]: https://github.com/KotlaAvinash/phone-link-forensics/compare/v2.2.2...HEAD
+[2.2.2]: https://github.com/KotlaAvinash/phone-link-forensics/compare/v2.2.1...v2.2.2
 [2.2.1]: https://github.com/KotlaAvinash/phone-link-forensics/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/KotlaAvinash/phone-link-forensics/compare/v2.1.2...v2.2.0
 [2.1.2]: https://github.com/KotlaAvinash/phone-link-forensics/compare/v2.1.1...v2.1.2

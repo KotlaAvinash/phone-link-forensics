@@ -3,7 +3,9 @@
     python -B viewer/test_plevidence.py
 """
 import contextlib
+import hashlib
 import csv
+import html
 import io
 import json
 import os
@@ -239,6 +241,94 @@ class ChangingShm(unittest.TestCase):
                 self.assertEqual(row["wal_sha256"], P.sha256(os.path.join(src, "phone.db-wal")))
             finally:
                 ev.close()
+
+
+class OutputFolderAndOptions(unittest.TestCase):
+    """From the external v2.2.1 audit: output from an earlier run must not sit beside this run's output looking
+    current, two devices must not share an output folder, and --digits must be a sensible number."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="pltest-out-")
+        self.dev = pldemo.build(os.path.join(self.tmp, "dev"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def cli(self, *args):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            try:
+                code = P.main(list(args))
+            except SystemExit as e:
+                code = e.code
+        return code, buf.getvalue()
+
+    def test_an_output_folder_with_files_in_it_is_refused(self):
+        out = os.path.join(self.tmp, "out")
+        os.makedirs(os.path.join(out, "old-device"))
+        with open(os.path.join(out, "old-device", "carved_records.csv"), "w") as fh:
+            fh.write("from an earlier case\n")
+        code, text = self.cli("--input", self.dev, "--out", out)
+        self.assertEqual(code, 2)
+        self.assertIn("not empty", text)
+        self.assertEqual(os.listdir(out), ["old-device"], "nothing may be written beside the old output")
+
+    def test_an_empty_existing_folder_is_used(self):
+        out = os.path.join(self.tmp, "out")
+        os.makedirs(out)
+        code, _ = self.cli("--input", self.dev, "--out", out)
+        self.assertEqual(code, 0)
+
+    def test_the_manifest_lists_every_file_this_run_wrote(self):
+        out = os.path.join(self.tmp, "out")
+        code, _ = self.cli("--input", self.dev, "--out", out, "--carve")
+        self.assertEqual(code, 0)
+        man = os.path.join(out, "OUTPUT-MANIFEST.csv")
+        with open(man, encoding="utf-8-sig", newline="") as fh:
+            rows = list(csv.DictReader(fh))
+        listed = {r["file"] for r in rows}
+        on_disk = {os.path.relpath(os.path.join(r, f), out).replace(os.sep, "/")
+                   for r, _, fs in os.walk(out) for f in fs} - {"OUTPUT-MANIFEST.csv"}
+        self.assertEqual(listed, on_disk)
+        for r in rows:
+            with open(os.path.join(out, r["file"]), "rb") as fh:
+                self.assertEqual(hashlib.sha256(fh.read()).hexdigest(), r["sha256"], r["file"])
+        self.assertEqual(len({r["run_id"] for r in rows}), 1)
+        run_id = rows[0]["run_id"]
+        dev_dirs = [d for d in os.listdir(out) if os.path.isdir(os.path.join(out, d)) and d != "_package"]
+        for d in dev_dirs:      # the report and acquisition.json name the same run and the source folder
+            with open(os.path.join(out, d, "acquisition.json"), encoding="utf-8") as fh:
+                self.assertEqual(json.load(fh)["run_id"], run_id)
+            report = read_text(os.path.join(out, d, "report.html"))
+            self.assertIn(run_id, report)
+            self.assertIn(html.escape(self.dev), report)
+
+    def test_device_names_that_clean_up_the_same_get_separate_folders(self):
+        root = os.path.join(self.tmp, "two")
+        a = pldemo.build(os.path.join(root, "Phone A"))
+        b = pldemo.build(os.path.join(root, "Phone_A"))
+        self.assertTrue(os.path.isdir(a) and os.path.isdir(b))
+        out = os.path.join(self.tmp, "out")
+        code, _ = self.cli("--input", root, "--out", out)
+        self.assertEqual(code, 0)
+        folders = [d for d in os.listdir(out) if os.path.isdir(os.path.join(out, d)) and d != "_package"]
+        self.assertEqual(len(folders), 2, folders)
+        self.assertEqual(P.output_folder_names(["Phone A", "Phone_A"]),
+                         P.output_folder_names(["Phone A", "Phone_A"]), "the names are the same every run")
+
+    def test_the_parser_reports_the_release_number(self):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "CITATION.cff"), encoding="utf-8") as fh:
+            release = re.search(r'^version: "([^"]+)"', fh.read(), re.M).group(1)
+        self.assertEqual(P.VERSION, release, "plparse.VERSION is stamped in every report: keep it the release number")
+
+    def test_digits_must_be_a_sensible_number(self):
+        for bad in ("0", "-3", "3", "16", "x"):
+            code, text = self.cli("--input", self.dev, "--out", os.path.join(self.tmp, "o" + bad), "--digits", bad)
+            self.assertEqual(code, 2, bad)
+            self.assertIn("--digits", text)
+            self.assertFalse(os.path.exists(os.path.join(self.tmp, "o" + bad)), bad)
+        code, _ = self.cli("--input", self.dev, "--out", os.path.join(self.tmp, "ok"), "--digits", "7")
+        self.assertEqual(code, 0)
 
 
 class HostileAndDamagedInput(unittest.TestCase):
