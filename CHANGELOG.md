@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Changed
+
+- Map comments: the SQLECmd note now matches SQLECmd 2026.11.0, which reads a copy of each database (checked: the input is unchanged). The older advice to run it on copies, and the notes on locked databases and WAL headers, were removed.
+
 ## [2.2.2] - 2026-11-19
 
 From an external review of the 2.2.1 archive; each finding was checked against the code first, and fixed with a test that failed first.
